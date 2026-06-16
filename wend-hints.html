@@ -1,0 +1,295 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Wend Solver – LinkedIn Game Hints</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    .grid-container {
+      display: inline-grid;
+      gap: 2px;
+      margin: 20px 0;
+    }
+    .cell {
+      width: 60px;
+      height: 60px;
+      background: #f0f0f0;
+      border: 1px solid #aaa;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 24px;
+      font-weight: bold;
+      text-transform: uppercase;
+      cursor: pointer;
+      user-select: none;
+    }
+    .cell.blocked {
+      background: #333;
+      color: white;
+    }
+    .controls {
+      margin: 20px 0;
+    }
+    .controls label, .controls input, .controls textarea {
+      display: block;
+      margin: 5px 0;
+    }
+    canvas {
+      border: 1px solid #ccc;
+      margin: 20px 0;
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Wend Solver</h1>
+    <p>Enter the grid and target words to reveal the snake paths.</p>
+    <p><a href="index.html">← Back to Hub</a></p>
+  </header>
+  <main>
+    <section>
+      <h2>Grid Setup</h2>
+      <div>
+        <label>Rows: <input type="number" id="rows" value="4" min="2" max="10"></label>
+        <label>Columns: <input type="number" id="cols" value="4" min="2" max="10"></label>
+        <button id="generate-grid">Generate Grid</button>
+      </div>
+      <div id="grid-preview" class="grid-container"></div>
+      <p>Click a cell to cycle: empty → enter letter → blocked. Right-click to clear.</p>
+    </section>
+    <section class="controls">
+      <h2>Words to Find</h2>
+      <textarea id="words-input" rows="4" cols="30" placeholder="Enter words separated by commas or new lines"></textarea>
+    </section>
+    <section>
+      <button id="solve-btn" style="font-size: 1.2em; padding: 10px 20px;">Solve Wend</button>
+    </section>
+    <section>
+      <h2>Solution</h2>
+      <canvas id="solution-canvas" width="400" height="400"></canvas>
+      <div id="error-message" style="color: red;"></div>
+    </section>
+  </main>
+  <script>
+    // ---------- Grid Builder ----------
+    const gridPreview = document.getElementById('grid-preview');
+    const rowsInput = document.getElementById('rows');
+    const colsInput = document.getElementById('cols');
+    const generateBtn = document.getElementById('generate-grid');
+    const wordsInput = document.getElementById('words-input');
+    const solveBtn = document.getElementById('solve-btn');
+    const canvas = document.getElementById('solution-canvas');
+    const errorDiv = document.getElementById('error-message');
+
+    let grid = [];        // 2D array: null (blocked) or letter
+    let cellStates = [];  // 2D: 'empty', 'letter', 'blocked'
+
+    function createGrid(rows, cols) {
+      grid = Array(rows).fill().map(() => Array(cols).fill(null));
+      cellStates = Array(rows).fill().map(() => Array(cols).fill('empty'));
+      renderGrid();
+    }
+
+    function renderGrid() {
+      gridPreview.innerHTML = '';
+      gridPreview.style.gridTemplateColumns = `repeat(${grid[0].length}, 60px)`;
+      for (let r = 0; r < grid.length; r++) {
+        for (let c = 0; c < grid[0].length; c++) {
+          const cell = document.createElement('div');
+          cell.className = 'cell';
+          if (cellStates[r][c] === 'blocked') {
+            cell.classList.add('blocked');
+            cell.textContent = 'X';
+          } else if (grid[r][c] !== null) {
+            cell.textContent = grid[r][c];
+          }
+          cell.addEventListener('click', () => cycleCell(r, c));
+          cell.addEventListener('contextmenu', (e) => { e.preventDefault(); clearCell(r, c); });
+          gridPreview.appendChild(cell);
+        }
+      }
+    }
+
+    function cycleCell(r, c) {
+      if (cellStates[r][c] === 'empty') {
+        const letter = prompt('Enter letter (A-Z):');
+        if (letter && /^[a-zA-Z]$/.test(letter)) {
+          grid[r][c] = letter.toUpperCase();
+          cellStates[r][c] = 'letter';
+        }
+      } else if (cellStates[r][c] === 'letter') {
+        grid[r][c] = null;
+        cellStates[r][c] = 'blocked';
+      } else if (cellStates[r][c] === 'blocked') {
+        grid[r][c] = null;
+        cellStates[r][c] = 'empty';
+      }
+      renderGrid();
+    }
+
+    function clearCell(r, c) {
+      grid[r][c] = null;
+      cellStates[r][c] = 'empty';
+      renderGrid();
+    }
+
+    generateBtn.addEventListener('click', () => {
+      const rows = parseInt(rowsInput.value, 10) || 4;
+      const cols = parseInt(colsInput.value, 10) || 4;
+      createGrid(rows, cols);
+    });
+
+    // Initial grid
+    createGrid(4, 4);
+
+    // ---------- Wend Solver (exact cover) ----------
+    function solveWend(grid, words) {
+      const rows = grid.length, cols = grid[0].length;
+      const used = Array(rows).fill().map(() => Array(cols).fill(false));
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          if (grid[r][c] === null) used[r][c] = true;
+        }
+      }
+      const gridLetters = [];
+      for (let r = 0; r < rows; r++)
+        for (let c = 0; c < cols; c++)
+          if (grid[r][c] !== null) gridLetters.push(grid[r][c]);
+      const allWordLetters = words.join('').toUpperCase().split('');
+      if (gridLetters.sort().join(',') !== allWordLetters.sort().join(',')) {
+        return { error: 'Letter counts in grid and words do not match.' };
+      }
+
+      const sortedWords = [...words].sort((a,b) => b.length - a.length);
+      const solutionPaths = [];
+      const dirs = [[1,0],[-1,0],[0,1],[0,-1]];
+
+      function backtrack(wordIdx) {
+        if (wordIdx === sortedWords.length) return true;
+        const word = sortedWords[wordIdx].toUpperCase();
+        for (let r = 0; r < rows; r++) {
+          for (let c = 0; c < cols; c++) {
+            if (!used[r][c] && grid[r][c] === word[0]) {
+              const path = [[r,c]];
+              used[r][c] = true;
+              if (dfs(word, 1, r, c, path)) {
+                solutionPaths.push({ word, path: path.slice() });
+                if (backtrack(wordIdx + 1)) return true;
+                solutionPaths.pop();
+              }
+              used[r][c] = false;
+            }
+          }
+        }
+        return false;
+      }
+
+      function dfs(word, idx, r, c, path) {
+        if (idx === word.length) return true;
+        for (const [dr, dc] of dirs) {
+          const nr = r + dr, nc = c + dc;
+          if (nr >=0 && nr<rows && nc>=0 && nc<cols && !used[nr][nc] && grid[nr][nc] === word[idx]) {
+            used[nr][nc] = true;
+            path.push([nr,nc]);
+            if (dfs(word, idx+1, nr, nc, path)) return true;
+            path.pop();
+            used[nr][nc] = false;
+          }
+        }
+        return false;
+      }
+
+      const success = backtrack(0);
+      if (!success) return { error: 'No solution found. Check grid and words.' };
+      for (let r=0;r<rows;r++) for (let c=0;c<cols;c++) if (!used[r][c] && grid[r][c]!==null) {
+        return { error: 'Not all cells used.' };
+      }
+      return { paths: solutionPaths };
+    }
+
+    // ---------- Canvas Rendering ----------
+    function drawSolution(grid, paths) {
+      const cellSize = 60;
+      const rows = grid.length, cols = grid[0].length;
+      canvas.width = cols * cellSize;
+      canvas.height = rows * cellSize;
+      const ctx = canvas.getContext('2d');
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+      for (let r = 0; r < rows; r++) {
+        for (let c = 0; c < cols; c++) {
+          const x = c * cellSize, y = r * cellSize;
+          if (grid[r][c] === null) {
+            ctx.fillStyle = '#333';
+            ctx.fillRect(x, y, cellSize, cellSize);
+          } else {
+            ctx.fillStyle = '#f0f0f0';
+            ctx.fillRect(x, y, cellSize, cellSize);
+            ctx.strokeStyle = '#aaa';
+            ctx.strokeRect(x, y, cellSize, cellSize);
+            ctx.fillStyle = '#000';
+            ctx.font = 'bold 24px sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(grid[r][c], x + cellSize/2, y + cellSize/2);
+          }
+        }
+      }
+
+      const colors = ['#e6194b', '#3cb44b', '#ffe119', '#4363d8', '#f58231', '#911eb4', '#46f0f0', '#f032e6'];
+      paths.forEach((item, idx) => {
+        const path = item.path;
+        const col = colors[idx % colors.length];
+        ctx.strokeStyle = col;
+        ctx.lineWidth = 6;
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (let i = 0; i < path.length; i++) {
+          const [r,c] = path[i];
+          const x = c * cellSize + cellSize/2;
+          const y = r * cellSize + cellSize/2;
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.stroke();
+
+        const [sr, sc] = path[0];
+        ctx.fillStyle = col;
+        ctx.beginPath();
+        ctx.arc(sc*cellSize+cellSize/2, sr*cellSize+cellSize/2, 8, 0, 2*Math.PI);
+        ctx.fill();
+      });
+    }
+
+    solveBtn.addEventListener('click', () => {
+      errorDiv.textContent = '';
+      const rawWords = wordsInput.value.trim();
+      if (!rawWords) {
+        errorDiv.textContent = 'Please enter the words to find.';
+        return;
+      }
+      const words = rawWords.split(/[\s,]+/).filter(w => w.length > 0);
+      if (words.length === 0) {
+        errorDiv.textContent = 'No valid words entered.';
+        return;
+      }
+      const unblocked = grid.flat().filter(l => l !== null);
+      if (unblocked.length !== words.join('').length) {
+        errorDiv.textContent = `Grid has ${unblocked.length} open cells but words total ${words.join('').length} letters.`;
+        return;
+      }
+
+      const result = solveWend(grid, words);
+      if (result.error) {
+        errorDiv.textContent = result.error;
+        canvas.getContext('2d').clearRect(0, 0, canvas.width, canvas.height);
+      } else {
+        drawSolution(grid, result.paths);
+      }
+    });
+  </script>
+</body>
+</html>
